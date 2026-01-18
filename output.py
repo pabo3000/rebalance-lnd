@@ -1,4 +1,5 @@
 import sys
+from datetime import datetime
 
 from yachalk import chalk
 
@@ -8,7 +9,13 @@ class Output:
         self.lnd = lnd
 
     @staticmethod
+    def _timestamp():
+        return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    @staticmethod
     def print_line(message, end='\n'):
+        if not sys.stdout.isatty() and message:
+            message = f"{Output._timestamp()} {message}"
         sys.stdout.write(f"{message}{end}")
 
     @staticmethod
