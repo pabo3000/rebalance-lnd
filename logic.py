@@ -1,4 +1,6 @@
 import math
+from dataclasses import dataclass
+from typing import Optional
 
 import output
 from output import Output, format_alias, format_fee_msat, format_ppm, format_amount, \
@@ -8,6 +10,13 @@ from routes import Routes
 DEFAULT_BASE_FEE_SAT_MSAT = 1_000
 DEFAULT_FEE_RATE_MSAT = 0.001
 MAX_FEE_RATE = 2_000
+
+
+@dataclass
+class RebalanceResult:
+    success: bool
+    amount_sent: Optional[int] = None
+    reason: Optional[str] = None
 
 
 class Logic:
@@ -87,12 +96,12 @@ class Logic:
         while routes.has_next():
             route = routes.get_next()
 
-            success = self.try_route(payment_request, route, routes, tried_routes)
-            if success:
-                return True
+            amount_sent = self.try_route(payment_request, route, routes, tried_routes)
+            if amount_sent is not None:
+                return RebalanceResult(True, amount_sent=amount_sent)
         self.output.print_line("Could not find any suitable route")
         self.lnd.cancel_invoice(payment_request.payment_hash)
-        return False
+        return RebalanceResult(False, reason="failed")
 
     def get_fee_limit_msat(self):
         fee_limit_msat = None
@@ -140,7 +149,7 @@ class Logic:
 
     def try_route(self, payment_request, route, routes, tried_routes):
         if self.route_is_invalid(route, routes):
-            return False
+            return None
 
         tried_routes.append(route)
         self.output.print_line("")
@@ -156,10 +165,10 @@ class Logic:
         is_successful = response.failure.code == 0
         if is_successful:
             self.print_success_statistics(route, route_ppm)
-            return True
-        else:
-            self.handle_error(response, route, routes)
-            return False
+            amount_sent = route.hops[-1].amt_to_forward
+            return int(amount_sent)
+        self.handle_error(response, route, routes)
+        return None
 
     def print_success_statistics(self, route, route_ppm):
         first_hop = route.hops[0]

@@ -5,11 +5,12 @@ import os
 import platform
 import random
 import sys
+import time
 
 from yachalk import chalk
 
 from lnd import Lnd
-from logic import Logic
+from logic import Logic, RebalanceResult
 from output import Output, format_alias, format_ppm, format_amount, format_amount_green, format_boring_string, \
     print_bar, format_channel_id, format_error
 
@@ -192,16 +193,16 @@ class Rebalance:
             alias_formatted = format_alias(self.lnd.get_node_alias(candidate.remote_pubkey))
             print(f"{id_formatted} | {local_formatted} | {remote_formatted} | {alias_formatted}")
 
-    def start(self):
+    def start(self, amount_override=None):
         if self.arguments.list_candidates and self.arguments.show_only:
             channel_id = self.parse_channel_id(self.arguments.show_only)
             channel = self.get_channel_for_channel_id(channel_id)
             self.show_channel(channel)
-            sys.exit(0)
+            return RebalanceResult(True, reason="listed")
 
         if self.arguments.listcompact:
             self.list_channels_compact()
-            sys.exit(0)
+            return RebalanceResult(True, reason="listed")
 
         if self.arguments.list_candidates:
             incoming = self.arguments.incoming is None or self.arguments.incoming
@@ -209,36 +210,56 @@ class Rebalance:
                 self.list_channels(reverse=False)
             else:
                 self.list_channels(reverse=True)
-            sys.exit(0)
+            return RebalanceResult(True, reason="listed")
 
-        if self.first_hop_channel_id == -1:
-            self.first_hop_channel = random.choice(self.get_first_hop_candidates())
+        if self.first_hop_channel is None:
+            if self.first_hop_channel_id == -1:
+                self.first_hop_channel = random.choice(self.get_first_hop_candidates())
+            else:
+                self.first_hop_channel = self.get_channel_for_channel_id(self.first_hop_channel_id)
+
+        if self.last_hop_channel is None:
+            if self.last_hop_channel_id == -1:
+                self.last_hop_channel = random.choice(self.get_last_hop_candidates())
+            else:
+                self.last_hop_channel = self.get_channel_for_channel_id(self.last_hop_channel_id)
+
+        if amount_override is not None:
+            amount = amount_override
+            if self.arguments.adjust_amount_to_limits and not self.arguments.amount:
+                computed_amount = self.get_amount()
+                if self.arguments.percentage:
+                    computed_amount = int(round(computed_amount * self.arguments.percentage / 100))
+                if computed_amount == 0:
+                    print(f"Amount is {format_amount(0)} sat, nothing to do")
+                    return RebalanceResult(False, reason="nothing-to-do")
+                if computed_amount < self.min_amount:
+                    print(
+                        f"Amount {format_amount(computed_amount)} sat is below limit of "
+                        f"{format_amount(self.min_amount)} sat, nothing to do (see --min-amount)"
+                    )
+                    return RebalanceResult(False, reason="below-min-amount")
         else:
-            self.first_hop_channel = self.get_channel_for_channel_id(self.first_hop_channel_id)
-
-        if self.last_hop_channel_id == -1:
-            self.last_hop_channel = random.choice(self.get_last_hop_candidates())
-        else:
-            self.last_hop_channel = self.get_channel_for_channel_id(self.last_hop_channel_id)
-
-        amount = self.get_amount()
-        if self.arguments.percentage:
-            new_amount = int(round(amount * self.arguments.percentage / 100))
-            print(f"Using {self.arguments.percentage}% of amount {format_amount(amount)}: {format_amount(new_amount)}")
-            amount = new_amount
+            amount = self.get_amount()
+            if self.arguments.percentage:
+                new_amount = int(round(amount * self.arguments.percentage / 100))
+                print(
+                    f"Using {self.arguments.percentage}% of amount {format_amount(amount)}: {format_amount(new_amount)}"
+                )
+                amount = new_amount
 
         if amount == 0:
             print(f"Amount is {format_amount(0)} sat, nothing to do")
-            sys.exit(1)
+            return RebalanceResult(False, reason="nothing-to-do")
 
         if amount < self.min_amount:
             print(f"Amount {format_amount(amount)} sat is below limit of {format_amount(self.min_amount)} sat, "
                   f"nothing to do (see --min-amount)")
-            sys.exit(1)
+            return RebalanceResult(False, reason="below-min-amount")
 
         if self.arguments.reckless:
             self.output.print_line(format_error("Reckless mode enabled!"))
-        
+
         if self.arguments.ignore_missed_fee:
             self.output.print_line(format_error("Ignoring missed fee!"))
 
@@ -253,7 +274,7 @@ class Rebalance:
             private_channels = self.get_private_channels(self)
             for channel in private_channels:
                 excluded.append(self.parse_channel_id(channel.chan_id))
-        return Logic(
+        result = Logic(
             self.lnd,
             self.first_hop_channel,
             self.last_hop_channel,
@@ -268,6 +289,9 @@ class Rebalance:
             self.arguments.reckless,
             self.arguments.ignore_missed_fee
         ).rebalance()
+        if result.amount_sent is None:
+            result.amount_sent = amount
+        return result
 
     def get_first_hop_candidates(self):
         result = []
@@ -314,6 +338,16 @@ def main():
         argument_parser.print_help()
         sys.exit(1)
 
+    if arguments.repeat_success is not None and arguments.repeat_success < 1:
+        print("--repeat-success must be at least 1")
+        argument_parser.print_help()
+        sys.exit(1)
+
+    if arguments.repeat_delay is not None and arguments.repeat_delay < 0:
+        print("--repeat-delay must be zero or greater")
+        argument_parser.print_help()
+        sys.exit(1)
+
     first_hop_channel_id = vars(arguments)["from"]
     last_hop_channel_id = arguments.to
 
@@ -322,7 +356,53 @@ def main():
         argument_parser.print_help()
         sys.exit(1)
 
-    return Rebalance(arguments).start()
+    rebalance = Rebalance(arguments)
+    if not arguments.repeat_success:
+        result = rebalance.start()
+        return result.success
+
+    success_count = 0
+    amount_override = None
+    while True:
+        if success_count > 0:
+            repeat_label = f"Repeat {success_count + 1}/{arguments.repeat_success}"
+            amount_formatted = format_amount(amount_override)
+            from_channel = None
+            to_channel = None
+            if rebalance.first_hop_channel:
+                from_channel = format_channel_id(rebalance.first_hop_channel.chan_id)
+            if rebalance.last_hop_channel:
+                to_channel = format_channel_id(rebalance.last_hop_channel.chan_id)
+            if from_channel and to_channel:
+                description = f"from {from_channel} to {to_channel}"
+            elif from_channel:
+                description = f"from {from_channel}"
+            else:
+                description = f"to {to_channel}"
+            rebalance.output.print_line(
+                f"{repeat_label}: repeating last successful rebalance ({description}, amount {amount_formatted} sat)"
+            )
+
+        result = rebalance.start(amount_override=amount_override)
+        if result.reason == "listed":
+            return result.success
+
+        if not result.success:
+            reason = "rebalance failed"
+            if result.reason == "below-min-amount":
+                reason = "amount below --min-amount"
+            elif result.reason == "nothing-to-do":
+                reason = "nothing to do"
+            rebalance.output.print_line(f"Repeat stopped: {reason}")
+            return False
+
+        success_count += 1
+        if success_count >= arguments.repeat_success:
+            rebalance.output.print_line("Repeat stopped: reached repeat-success limit")
+            return True
+
+        amount_override = result.amount_sent
+        time.sleep(arguments.repeat_delay)
 
 
 def get_argument_parser():
@@ -496,6 +576,19 @@ def get_argument_parser():
         action="store_true",
         default=False,
         help="(default: False) Ignore missed fee from source channel.",
+    )
+    rebalance_group.add_argument(
+        "--repeat-success",
+        type=int,
+        dest="repeat_success",
+        help="Repeat the last successful rebalance up to N times.",
+    )
+    rebalance_group.add_argument(
+        "--repeat-delay",
+        type=float,
+        default=1,
+        dest="repeat_delay",
+        help="Delay between repeats in seconds (default: 1).",
     )
     fee_group = rebalance_group.add_mutually_exclusive_group()
     fee_group.add_argument(
