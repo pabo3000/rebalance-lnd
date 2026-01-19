@@ -353,7 +353,8 @@ usage: rebalance.py [-h] [--lnddir LNDDIR] [--network NETWORK] [--grpc GRPC]
                     [-f CHANNEL] [-t CHANNEL] [-A] [-a AMOUNT | -p PERCENTAGE]
                     [--min-amount MIN_AMOUNT] [--min-local MIN_LOCAL]
                     [--min-remote MIN_REMOTE] [-e EXCLUDE] [--reckless]
-                    [--ignore-missed-fee] [--fee-factor FEE_FACTOR]
+                    [--ignore-missed-fee] [--repeat-success REPEAT_SUCCESS]
+                    [--repeat-delay REPEAT_DELAY] [--fee-factor FEE_FACTOR]
                     [--fee-limit FEE_LIMIT | --fee-ppm-limit FEE_PPM_LIMIT]
 
 optional arguments:
@@ -427,6 +428,10 @@ rebalance:
                         and either --fee-limit or --fee-ppm-limit, and you
                         must not enable --adjust-amount-to-limits (-A).
   --ignore-missed-fee   Ignore missed fee from source channel.
+  --repeat-success REPEAT_SUCCESS
+                        Repeat the last successful rebalance up to N times.
+  --repeat-delay REPEAT_DELAY
+                        Delay between repeats in seconds (default: 1).
   --fee-factor FEE_FACTOR
                         (default: 1.0) Compare the costs against the expected
                         income, scaled by this factor. As an example, with
