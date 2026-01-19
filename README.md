@@ -226,6 +226,18 @@ attempted if it is necessary. Thus, you may want to run `./rebalance.py -t xxx -
 automatically send up to 50,000sat to channel `xxx` until it has reached the `--min-local` limit. If the channel already
 satisfies the `--min-local` limit, the script exits and does not attempt to send any funds.
 
+### Repeating a successful rebalance
+
+If you want to repeat the same rebalance multiple times after each success, you can use `--repeat-success` and
+optionally control the pause between runs with `--repeat-delay`. Repeats are only performed after a successful rebalance,
+and stop immediately on any failure or when the success limit is reached.
+
+Example: repeat the last successful rebalance up to three times with a 2 second delay:
+
+```sh
+rebalance.py --amount 100000 --from 11111111 --to 22222222 --repeat-success 3 --repeat-delay 2
+```
+
 ### Only specifying one channel
 
 Instead of specifying both `--from` and `--to`, you can also just pick one of those options.
