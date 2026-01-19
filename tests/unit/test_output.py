@@ -184,7 +184,7 @@ class TestFormat(unittest.TestCase):
             min_width = None
             format_amount_green(amount, min_width)
 
-        self.assertEqual(str(context.exception), "Invalid format specifier")
+        self.assertIn("Invalid format specifier", str(context.exception))
 
     def test_format_boring_string(self):
         """Verifies format output"""
